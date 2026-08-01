@@ -1,0 +1,38 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    environment:
+      CVOPS_DB_PATH: /data/cvops.db
+      CVOPS_BOOTSTRAP_ADMIN_EMAIL: admin
+      CVOPS_BOOTSTRAP_ADMIN_PASSWORD: "123"
+      CVOPS_INSECURE_LOCAL_BOOTSTRAP: "1"
+      CVOPS_SEED_DEMO: "0"
+      CVOPS_COOKIE_SECURE: "false"
+      CVOPS_ALLOW_TEST_IDENTITY: "false"
+      CVOPS_TRUST_PROXY_HEADERS: "true"
+    volumes:
+      - cvops-local-data:/data
+    expose:
+      - "8000"
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${CVOPS_HTTP_PORT:-8088}:80"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cvops-local-data:
+

@@ -1,0 +1,137 @@
+diff --git a/internal/invite/invite.go b/internal/invite/invite.go
+--- a/internal/invite/invite.go
++++ b/internal/invite/invite.go
+@@ -204,12 +204,17 @@ func (inv *Invite) sendRTPPacket(xlog *xlog.Logger) {
+ 	err := inv.rtp.Service(inv.remote.lip, inv.remote.ip, inv.remote.lPort, inv.remote.port)
+ 	if err != nil {
+ 		xlog.Info("connect failed, err = ", err)
++		atomic.StoreInt32(&inv.state, idle)
+ 		return
+ 	}
+ 
++	rtp := inv.rtp
+ 	defer func() {
+-		inv.rtp.Exit()
+-		inv.rtp = nil
++		rtp.Exit()
++		if inv.rtp == rtp {
++			inv.rtp = nil
++		}
++		atomic.StoreInt32(&inv.state, idle)
+ 	}()
+ 
+ 	videoFile := inv.cfg.VideoFile
+@@ -255,5 +260,10 @@ func (inv *Invite) sendMP4(xlog *xlog.Logger, videoFile string) error {
+ 	var timeline time.Duration
+ 	for atomic.LoadInt32(&inv.state) == confirmed {
++		select {
++		case <-inv.rtp.Done():
++			return fmt.Errorf("RTP transport closed")
++		default:
++		}
+ 		demuxer, err := avutil.Open(videoFile)
+ 		if err != nil {
+ 			return err
+@@ -276,6 +286,12 @@ func (inv *Invite) sendMP4(xlog *xlog.Logger, videoFile string) error {
+ 		started := false
+ 		wallStart := time.Now()
+ 		for atomic.LoadInt32(&inv.state) == confirmed {
++			select {
++			case <-inv.rtp.Done():
++				demuxer.Close()
++				return fmt.Errorf("RTP transport closed")
++			default:
++			}
+ 			pkt, readErr := demuxer.ReadPacket()
+ 			if readErr == io.EOF {
+ 				break
+diff --git a/internal/streams/packet/rtpenc.go b/internal/streams/packet/rtpenc.go
+--- a/internal/streams/packet/rtpenc.go
++++ b/internal/streams/packet/rtpenc.go
+@@ -29,6 +29,7 @@ type RtpTransfer struct {
+ 	tcpconn      net.Conn
+ 	writestop    chan bool
+ 	quit         chan bool
++	done         chan struct{}
+ 	timerProcess *time.Ticker
+ }
+ 
+@@ -43,9 +44,14 @@ func NewRRtpTransfer(src string, pro int, ssrc int) *RtpTransfer {
+ 		ssrc:      uint32(ssrc),
+ 		writestop: make(chan bool, 1),
+ 		quit:      make(chan bool, 1),
++		done:      make(chan struct{}),
+ 	}
+ }
+ 
++func (rtp *RtpTransfer) Done() <-chan struct{} {
++	return rtp.done
++}
++
+ //Service ...
+ func (rtp *RtpTransfer) Service(srcip, dstip string, srcport, dstport int) error {
+ 
+@@ -154,11 +160,27 @@ func (rtp *RtpTransfer) SendPSdata(data []byte, key bool, pts uint64) {
+ 	}
+ }
+ 
++func (rtp *RtpTransfer) enqueue(payload []byte) bool {
++	select {
++	case <-rtp.done:
++		return false
++	default:
++	}
++	select {
++	case rtp.payload <- payload:
++		return true
++	case <-rtp.done:
++		return false
++	}
++}
++
+ func (rtp *RtpTransfer) fragmentation(data []byte, pts uint64, last int) {
+ 	datalen := len(data)
+ 	if datalen+RTPHeaderLength <= RtpLoadLength {
+ 		payload := rtp.encRtpHeader(data[:], 1, pts)
+-		rtp.payload <- payload
++		if !rtp.enqueue(payload) {
++			return
++		}
+ 	} else {
+ 		marker := 0
+ 		var index int
+@@ -169,7 +191,9 @@ func (rtp *RtpTransfer) fragmentation(data []byte, pts uint64, last int) {
+ 				sendlen = datalen
+ 			}
+ 			payload := rtp.encRtpHeader(data[index:index+sendlen], marker&last, pts)
+-			rtp.payload <- payload
++			if !rtp.enqueue(payload) {
++				return
++			}
+ 			datalen -= sendlen
+ 			index += sendlen
+ 		}
+@@ -284,16 +308,18 @@ func (rtp *RtpTransfer) write4tcpactive(dstaddr string, port int) {
+ 
+ 	log.Infof(" stream data will be write by(%v)", rtp.protocol)
++	defer func() {
++		if rtp.tcpconn != nil {
++			rtp.tcpconn.Close()
++		}
++		close(rtp.done)
++		rtp.quit <- true
++	}()
+ 	var err error
+ 	rtp.tcpconn, err = net.Dial("tcp", fmt.Sprintf("%s:%d", dstaddr, port))
+ 	if err != nil {
+ 		log.Errorf("connect tcp rtp target failed: %v", err)
+-		rtp.quit <- true
+ 		return
+ 	}
+-	defer func() {
+-		rtp.tcpconn.Close()
+-		rtp.quit <- true
+-	}()
+ 
+ 	for {
+ 		select {

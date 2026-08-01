@@ -1,0 +1,71 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Runtime and business data
+/server/data/
+/runtime-data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Models, datasets, video, and generated evidence
+*.pt
+*.pth
+*.onnx
+*.engine
+*.safetensors
+*.ckpt
+*.mp4
+*.webm
+*.avi
+*.mov
+/artifacts/
+/screenshots/
+/.tmp/
+
+# Dependencies and build outputs
+/node_modules/
+/.venv*/
+/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.tsbuildinfo
+
+# Local IDE and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local operational history; keep product documentation under docs/ instead
+/*.patch
+*-probe.*
+/public/assets/camera-preview.jpg
+/api-*.stdout.log
+/api-*.stderr.log
+/qa-*.stdout.log
+/qa-*.stderr.log
+/web-*.stdout.log
+/web-*.stderr.log
+/ui-*.stdout.log
+/ui-*.stderr.log
+/vite.out.log
+/vite.err.log
+/docs/production-readiness-audit-*.md
+/docs/production-acceptance-matrix-*.md
+/server/clean_business_data.py
+/server/prepare_fire_vlm_dataset.py

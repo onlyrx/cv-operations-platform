@@ -1,0 +1,409 @@
+diff --git a/internal/catalog/catalog.go b/internal/catalog/catalog.go
+index 6fea0e4..feda7f7 100644
+--- a/internal/catalog/catalog.go
++++ b/internal/catalog/catalog.go
+@@ -46,7 +46,7 @@ func (catalog *Catalog) Handle(xlog *xlog.Logger, tr *transport.Transport, req *
+ 	decoder := xml.NewDecoder(bytes.NewReader([]byte(req.Payload.Data())))
+ 	decoder.CharsetReader = charset.NewReaderLabel
+ 	if err := decoder.Decode(&q); err != nil {
+-		xlog.Errorf("unmarsh xml failed, err = %#v", err, "msg  = ", req)
++		xlog.Errorf("unmarshal xml failed, err = %#v, msg = %v", err, req)
+ 		return
+ 	}
+ 	if err := xml.Unmarshal(req.Payload.Data(), &q); err != nil {
+diff --git a/internal/config/config.go b/internal/config/config.go
+index eacab1d..309a741 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -18,6 +18,7 @@ type Config struct {
+ 	MaxKeepaliveRetry int          `json:"maxKeepaliveRetry"`
+ 	Transport         string       `json:"transport"`
+ 	GBID              string       `json:"gbID"`
++	VideoFile         string       `json:"videoFile"`
+ 	Devices           []DeviceInfo `json:"devices"`
+ }
+ 
+diff --git a/internal/invite/invite.go b/internal/invite/invite.go
+index 7a69bc6..fb0db7a 100644
+--- a/internal/invite/invite.go
++++ b/internal/invite/invite.go
+@@ -1,10 +1,14 @@
+ package invite
+ 
+ import (
++	"encoding/binary"
++	"fmt"
++	"io"
+ 	"io/ioutil"
+ 	"math/rand"
+ 	"net"
+ 	"os"
++	"path/filepath"
+ 	"strconv"
+ 	"strings"
+ 	"sync/atomic"
+@@ -17,6 +21,9 @@ import (
+ 	"github.com/lzh2nix/gb28181Simulator/internal/streams/packet"
+ 	"github.com/lzh2nix/gb28181Simulator/internal/transport"
+ 	"github.com/lzh2nix/gb28181Simulator/internal/version"
++	"github.com/nareix/joy4/av"
++	"github.com/nareix/joy4/av/avutil"
++	"github.com/nareix/joy4/codec/h264parser"
+ 	"github.com/qiniu/x/xlog"
+ 
+ 	"github.com/nareix/joy4/format"
+@@ -142,8 +149,7 @@ func (inv *Invite) makeRespFromReq(localHost string, localPort int, req *sip.Msg
+ 			Session: "play",
+ 			Addr:    localHost,
+ 			Video: &sdp.Media{
+-				//Proto:  inv.remote.proto + "/RTP/AVP",
+-				Proto: "TCP/RTP/AVP",
++				Proto: inv.remote.proto + "/RTP/AVP",
+ 
+ 				Codecs: []sdp.Codec{{PT: uint8(96), Rate: 90000, Name: "PS"}},
+ 				Port:   uint16(inv.remote.lPort)},
+@@ -198,46 +204,173 @@ func (inv *Invite) sendRTPPacket(xlog *xlog.Logger) {
+ 	err := inv.rtp.Service(inv.remote.lip, inv.remote.ip, inv.remote.lPort, inv.remote.port)
+ 	if err != nil {
+ 		xlog.Info("connect failed, err = ", err)
+-	}
+-	f, err := os.Open("test.dat")
+-	if err != nil {
+-		xlog.Errorf("read file error(%v)", err)
+-		inv.rtp.Exit()
+ 		return
+ 	}
+ 
+ 	defer func() {
+-		f.Close()
+ 		inv.rtp.Exit()
+ 		inv.rtp = nil
+ 	}()
+ 
+-	buf, _ := ioutil.ReadAll(f)
+-	for {
+-		select {
+-		case <-inv.byed:
+-			break
+-		default:
+-			inv.sendFile(buf)
++	videoFile := inv.cfg.VideoFile
++	if videoFile == "" {
++		videoFile = os.Getenv("VIDEO_FILE")
++	}
++	if videoFile == "" {
++		videoFile = "test.dat"
++	}
++
++	if strings.EqualFold(filepath.Ext(videoFile), ".mp4") {
++		if err := inv.sendMP4(xlog, videoFile); err != nil {
++			xlog.Errorf("stream mp4 failed: %v", err)
+ 		}
++		return
++	}
+ 
++	buf, err := ioutil.ReadFile(videoFile)
++	if err != nil {
++		xlog.Errorf("read PS file error(%v)", err)
++		return
++	}
++	for atomic.LoadInt32(&inv.state) == confirmed {
++		inv.sendPSFile(buf)
+ 	}
+ }
+-func (inv *Invite) sendFile(buf []byte) {
++func (inv *Invite) sendPSFile(buf []byte) {
+ 	last := 0
+ 	var pts uint64 = 0
+-	for i := 4; i < len(buf); i++ {
+-		if inv.state == idle {
++	for i := 4; i+4 <= len(buf); i++ {
++		if atomic.LoadInt32(&inv.state) != confirmed {
+ 			return
+ 		}
+ 		if isPsHead(buf[i : i+4]) {
+ 			inv.rtp.SendPSdata(buf[last:i], false, pts)
+-			pts += 40
++			pts += 3600
+ 			time.Sleep(time.Millisecond * 40)
+ 			last = i
+ 		}
+ 	}
+ }
++
++func (inv *Invite) sendMP4(xlog *xlog.Logger, videoFile string) error {
++	var timeline time.Duration
++	for atomic.LoadInt32(&inv.state) == confirmed {
++		demuxer, err := avutil.Open(videoFile)
++		if err != nil {
++			return err
++		}
++
++		streams, err := demuxer.Streams()
++		if err != nil {
++			demuxer.Close()
++			return err
++		}
++		videoIdx, codec, err := findH264Stream(streams)
++		if err != nil {
++			demuxer.Close()
++			return err
++		}
++
++		var firstPacketTime time.Duration
++		var lastPacketTime time.Duration
++		started := false
++		wallStart := time.Now()
++		for atomic.LoadInt32(&inv.state) == confirmed {
++			pkt, readErr := demuxer.ReadPacket()
++			if readErr == io.EOF {
++				break
++			}
++			if readErr != nil {
++				demuxer.Close()
++				return readErr
++			}
++			if pkt.Idx != videoIdx {
++				continue
++			}
++
++			if !started {
++				firstPacketTime = pkt.Time
++				wallStart = time.Now()
++				started = true
++			}
++			relativeTime := pkt.Time - firstPacketTime
++			if wait := wallStart.Add(relativeTime).Sub(time.Now()); wait > 0 {
++				time.Sleep(wait)
++			}
++			if atomic.LoadInt32(&inv.state) != confirmed {
++				break
++			}
++
++			annexB, convertErr := packetToAnnexB(pkt.Data, codec, pkt.IsKeyFrame)
++			if convertErr != nil {
++				demuxer.Close()
++				return convertErr
++			}
++			inv.rtp.Send2data(annexB, pkt.IsKeyFrame, durationTo90k(timeline+relativeTime))
++			lastPacketTime = relativeTime
++		}
++		demuxer.Close()
++		if !started {
++			return fmt.Errorf("no H.264 packets found in %s", videoFile)
++		}
++		timeline += lastPacketTime + 40*time.Millisecond
++		xlog.Infof("looping video file %s", videoFile)
++	}
++	return nil
++}
++
++func findH264Stream(streams []av.CodecData) (int8, h264parser.CodecData, error) {
++	for idx, stream := range streams {
++		if stream.Type() != av.H264 {
++			continue
++		}
++		switch codec := stream.(type) {
++		case h264parser.CodecData:
++			return int8(idx), codec, nil
++		case *h264parser.CodecData:
++			return int8(idx), *codec, nil
++		default:
++			return -1, h264parser.CodecData{}, fmt.Errorf("unsupported H.264 metadata %T", stream)
++		}
++	}
++	return -1, h264parser.CodecData{}, fmt.Errorf("MP4 has no H.264 video stream")
++}
++
++func packetToAnnexB(data []byte, codec h264parser.CodecData, keyFrame bool) ([]byte, error) {
++	startCode := []byte{0, 0, 0, 1}
++	out := make([]byte, 0, len(data)+128)
++	if keyFrame {
++		out = append(out, startCode...)
++		out = append(out, codec.SPS()...)
++		out = append(out, startCode...)
++		out = append(out, codec.PPS()...)
++	}
++
++	if len(data) >= 4 && binary.BigEndian.Uint32(data[:4]) == 1 {
++		return append(out, data...), nil
++	}
++	for len(data) > 0 {
++		if len(data) < 4 {
++			return nil, fmt.Errorf("invalid AVCC packet: missing NAL length")
++		}
++		naluLength := int(binary.BigEndian.Uint32(data[:4]))
++		data = data[4:]
++		if naluLength <= 0 || naluLength > len(data) {
++			return nil, fmt.Errorf("invalid AVCC NAL length %d", naluLength)
++		}
++		out = append(out, startCode...)
++		out = append(out, data[:naluLength]...)
++		data = data[naluLength:]
++	}
++	return out, nil
++}
++
++func durationTo90k(value time.Duration) uint64 {
++	if value <= 0 {
++		return 0
++	}
++	return uint64(value.Nanoseconds()) * 90000 / uint64(time.Second)
++}
+ func isPsHead(buf []byte) bool {
+ 	h := []byte{0, 0, 1, 186}
+ 	if len(buf) == 4 {
+@@ -272,5 +405,4 @@ func (inv *Invite) ByeMsg(xlog *xlog.Logger, tr *transport.Transport, m *sip.Msg
+ 	atomic.StoreInt32(&inv.state, idle)
+ 	xlog.Info("Client------>200OK(Bye)--->Server")
+ 	tr.Send <- resp
+-	inv.byed <- true
+ }
+diff --git a/internal/reg/auth.go b/internal/reg/auth.go
+index 02e6539..647f3f3 100644
+--- a/internal/reg/auth.go
++++ b/internal/reg/auth.go
+@@ -41,24 +41,27 @@ func parseChallenge(input string) (*challenge, error) {
+ 	var r []string
+ 	for i := range sl {
+ 		r = strings.SplitN(sl[i], "=", 2)
+-		switch r[0] {
++		if len(r) != 2 {
++			continue
++		}
++		key := strings.TrimSpace(r[0])
++		value := strings.Trim(strings.TrimSpace(r[1]), qs)
++		switch key {
+ 		case "realm":
+-			c.Realm = strings.Trim(r[1], qs)
++			c.Realm = value
+ 		case "domain":
+-			c.Domain = strings.Trim(r[1], qs)
++			c.Domain = value
+ 		case "nonce":
+-			c.Nonce = strings.Trim(r[1], qs)
++			c.Nonce = value
+ 		case "opaque":
+-			c.Opaque = strings.Trim(r[1], qs)
++			c.Opaque = value
+ 		case "stale":
+-			c.Stale = strings.Trim(r[1], qs)
++			c.Stale = value
+ 		case "algorithm":
+-			c.Algorithm = strings.Trim(r[1], qs)
++			c.Algorithm = value
+ 		case "qop":
+ 			//TODO(gavaletz) should be an array of strings?
+-			c.Qop = strings.Trim(r[1], qs)
+-		default:
+-			return nil, ErrBadChallenge
++			c.Qop = value
+ 		}
+ 	}
+ 	return c, nil
+diff --git a/internal/reg/reg.go b/internal/reg/reg.go
+index c88af40..62c7226 100644
+--- a/internal/reg/reg.go
++++ b/internal/reg/reg.go
+@@ -172,19 +172,19 @@ func (r *Registar) handleRegResp(xl *xlog.Logger, tr *transport.Transport, resp
+ 				xl.Error("prase WWWAuth Header failed ,err = ", err)
+ 				return
+ 			}
++			laHost := tr.Conn.LocalAddr().(*net.UDPAddr).IP.String()
++			laPort := tr.Conn.LocalAddr().(*net.UDPAddr).Port
++			req := r.newRegMsg(false, laHost, laPort)
+ 			cred := credentials{
+ 				method:     resp.CSeqMethod,
+ 				Username:   r.cfg.UserName,
+ 				password:   r.cfg.Password,
+ 				Realm:      ch.Realm,
+ 				Nonce:      ch.Nonce,
+-				DigestURI:  resp.From.Uri.String(),
++				DigestURI:  req.Request.String(),
+ 				Algorithm:  ch.Algorithm,
+ 				MessageQop: ch.Qop,
+ 			}
+-			laHost := tr.Conn.LocalAddr().(*net.UDPAddr).IP.String()
+-			laPort := tr.Conn.LocalAddr().(*net.UDPAddr).Port
+-			req := r.newRegMsg(false, laHost, laPort)
+ 			authHeader, err := cred.authorize()
+ 			if err != nil {
+ 				xl.Error("generate www Auth Header failed ,err = ", err)
+diff --git a/internal/streams/packet/common.go b/internal/streams/packet/common.go
+index 393a05d..3d7de8c 100644
+--- a/internal/streams/packet/common.go
++++ b/internal/streams/packet/common.go
+@@ -41,7 +41,7 @@ const (
+ 	MAPHeaderLength    int = 24
+ 	PESHeaderLength    int = 19
+ 	RtpLoadLength      int = 1460
+-	PESLoadLength      int = 0xFFFF
++	PESLoadLength      int = 0xFFFF - 13
+ 	MAXFrameLen        int = 1024 * 1024 * 2
+ )
+ 
+diff --git a/internal/streams/packet/rtpenc.go b/internal/streams/packet/rtpenc.go
+index aafd7bd..7097ca9 100644
+--- a/internal/streams/packet/rtpenc.go
++++ b/internal/streams/packet/rtpenc.go
+@@ -287,7 +287,9 @@ func (rtp *RtpTransfer) write4tcpactive(dstaddr string, port int) {
+ 	var err error
+ 	rtp.tcpconn, err = net.Dial("tcp", fmt.Sprintf("%s:%d", dstaddr, port))
+ 	if err != nil {
+-		log.Fatalln(err)
++		log.Errorf("connect tcp rtp target failed: %v", err)
++		rtp.quit <- true
++		return
+ 	}
+ 	defer func() {
+ 		rtp.tcpconn.Close()
+@@ -300,17 +302,17 @@ func (rtp *RtpTransfer) write4tcpactive(dstaddr string, port int) {
+ 			if ok {
+ 				lens, err := rtp.tcpconn.Write(data)
+ 				if err != nil || lens != len(data) {
+-					//					log.Errorf("write data by tcp error(%v), len(%v).", err, lens, len(data))
+-					break
++					log.Errorf("write data by tcp error(%v), len(%v).", err, lens)
++					return
+ 				}
+ 
+ 			} else {
+ 				log.Errorf("data channel closed")
+-				break
++				return
+ 			}
+ 		case <-rtp.writestop:
+-			log.Error("tcp rtp send channel stop")
+-			break
++			log.Info("tcp rtp send channel stop")
++			return
+ 		}
+ 	}
+ }
+diff --git a/internal/transport/transport.go b/internal/transport/transport.go
+index 78f7e8d..917daa1 100644
+--- a/internal/transport/transport.go
++++ b/internal/transport/transport.go
+@@ -63,7 +63,7 @@ func send(xlog *xlog.Logger, conn *net.UDPConn, input chan *sip.Msg) {
+ 	for m := range input {
+ 		xlog.Debug("send msg \n", m)
+ 		if _, err := conn.Write([]byte(m.String())); err != nil {
+-			xlog.Errorf("send msg failed, err = #v", err)
++			xlog.Errorf("send msg failed, err = %#v", err)
+ 		}
+ 	}
+ 
+diff --git a/main.go b/main.go
+index d7f8eb0..cbf229d 100644
+--- a/main.go
++++ b/main.go
+@@ -30,7 +30,7 @@ func run(xlog *xlog.Logger, app *cli.Cli, conf *string) {
+ 	xlog.Infof("gb28181 simulator is running...")
+ 	cfg, err := config.ParseJsonConfig(conf)
+ 	if err != nil {
+-		xlog.Errorf("load config file failed, err = ", err)
++		xlog.Errorf("load config file failed, err = %v", err)
+ 	}
+-	xlog.Infof("config file = %#v", cfg)
++	xlog.Infof("config loaded: gbid=%s server=%s channels=%d", cfg.GBID, cfg.ServerAddr, len(cfg.Devices))
+ 	srv, err := useragent.NewService(xlog, cfg)

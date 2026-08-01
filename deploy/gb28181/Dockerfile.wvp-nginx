@@ -1,0 +1,5 @@
+FROM nginx:latest
+
+COPY ./src/main/resources/static /opt/dist
+
+CMD ["nginx", "-g", "daemon off;"]

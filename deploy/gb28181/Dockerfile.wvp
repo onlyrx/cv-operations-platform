@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+FROM ringcentral/jdk:21.0.9 AS builder
+
+RUN java -version && javac -version
+RUN sed -i \
+      -e 's|http://archive.ubuntu.com/ubuntu|https://mirrors.aliyun.com/ubuntu|g' \
+      -e 's|http://security.ubuntu.com/ubuntu|https://mirrors.aliyun.com/ubuntu|g' \
+      /etc/apt/sources.list.d/ubuntu.sources && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends maven && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY . /build
+WORKDIR /build
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn clean package \
+      -Dmaven.test.skip=true \
+      -Dmaven.gitcommitid.skip=true
+RUN mv target/wvp-pro-*.jar target/wvp.jar
+
+FROM ringcentral/jdk:21.0.9
+
+RUN mkdir -p /opt/wvp
+WORKDIR /opt/wvp
+COPY --from=builder /build/target /opt/wvp
+COPY ./docker/wvp/wvp /opt/wvp
+
+ENTRYPOINT ["java", "-Xms512m", "-Xmx1024m", "-XX:+HeapDumpOnOutOfMemoryError", "-XX:HeapDumpPath=/opt/ylcx/", "-jar", "wvp.jar", "--spring.config.location=/opt/ylcx/wvp/application.yml"]

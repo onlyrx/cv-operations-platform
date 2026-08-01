@@ -1,0 +1,45 @@
+services:
+  polaris-wvp:
+    build:
+      context: ${WVP_SOURCE_ROOT}
+      dockerfile: ${CVOPS_PROJECT_ROOT}/deploy/gb28181/Dockerfile.wvp
+    environment:
+      # The browser reaches ZLMediaKit through the nginx port exposed by WVP.
+      # Override Spring's media.http-port so generated FLV/WebSocket URLs use
+      # that public port instead of ZLMediaKit's upstream default of port 80.
+      MEDIA_HTTP_PORT: ${WebHttp:-8080}
+
+  polaris-media:
+    command:
+      - /bin/sh
+      - -c
+      - |
+        sed '0,/port=80/s//port=${WebHttp:-8080}/' /conf/config.ini > /tmp/cvops-media.ini
+        exec MediaServer -c /tmp/cvops-media.ini -l 0
+
+  polaris-nginx:
+    build:
+      context: ${WVP_SOURCE_ROOT}
+      dockerfile: ${CVOPS_PROJECT_ROOT}/deploy/gb28181/Dockerfile.wvp-nginx
+    environment:
+      MediaHttp: ${WebHttp:-8080}
+
+  cvops-wvp-adapter:
+    build:
+      context: ${CVOPS_PROJECT_ROOT}
+      dockerfile: deploy/gb28181/Dockerfile.adapter
+    restart: unless-stopped
+    depends_on:
+      - polaris-wvp
+      - polaris-media
+    environment:
+      WVP_BASE_URL: http://polaris-wvp:18978
+      WVP_USERNAME: ${WVP_USERNAME:-admin}
+      WVP_PASSWORD: ${WVP_PASSWORD}
+      CVOPS_GB_ADAPTER_TOKEN: ${CVOPS_GB_ADAPTER_TOKEN}
+      WVP_STREAM_HOST_OVERRIDE: ${Stream_IP}
+      CVOPS_WVP_ADAPTER_PORT: 18082
+    ports:
+      - "${CVOPS_WVP_ADAPTER_PORT:-18082}:18082"
+    networks:
+      - media-net

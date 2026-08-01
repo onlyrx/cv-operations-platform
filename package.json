@@ -1,0 +1,35 @@
+{
+  "name": "cv-operations-platform",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "dev:api": "python -m server.run",
+    "test:api": "python -W error::ResourceWarning -m unittest discover -s server -t . -p \"test_*.py\" -v",
+    "test:api-client-state": "node --experimental-strip-types scripts/api-client-state-test.ts",
+    "test:api-error-contract": "node --experimental-strip-types scripts/api-error-contract-test.ts",
+    "test:module-recovery": "node --experimental-strip-types scripts/module-recovery-test.ts",
+    "test:model-presentation": "node --experimental-strip-types scripts/model-presentation-test.ts",
+    "test:deployment-presentation": "node --experimental-strip-types scripts/deployment-presentation-test.ts",
+    "test:evaluation-presentation": "node --experimental-strip-types scripts/evaluation-presentation-test.ts",
+    "test:workflow-presentation": "node --experimental-strip-types scripts/workflow-presentation-test.ts",
+    "check:release": "node scripts/check-release.mjs",
+    "audit:responsive": "node scripts/responsive-audit.mjs",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "6.0.3",
+    "@xyflow/react": "12.11.2",
+    "lucide-react": "1.25.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "typescript": "7.0.2",
+    "vite": "8.1.5"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3"
+  }
+}
