@@ -24,6 +24,8 @@ const forbiddenPaths = [
 const requiredFiles = [
   '.env.example',
   '.gitignore',
+  'AUTHORS.md',
+  'CHANGELOG.md',
   'CODE_OF_CONDUCT.md',
   'CONTRIBUTING.md',
   'LICENSE',

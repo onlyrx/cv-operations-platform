@@ -18,6 +18,7 @@ import { useAuth } from "../auth/AuthContext";
 import { navItems } from "../data";
 import type { ModuleKey } from "../types";
 import { ProtectedAssetNavigation } from "./AuthenticatedImage";
+import { AuthorCredit } from "./AuthorCredit";
 import { Button, Modal, Status } from "./Primitives";
 
 interface ShellProps {
@@ -307,6 +308,7 @@ export function Shell({ active, onNavigate, children }: ShellProps) {
           </div>
           <small>{healthDetail}</small>
         </div>
+        <AuthorCredit />
       </aside>
       {mobileNavOpen ? (
         <>
@@ -328,6 +330,7 @@ export function Shell({ active, onNavigate, children }: ShellProps) {
               <div className="health-meter"><span style={{ width: healthApi.data.status === "ok" ? "100%" : healthApi.data.status === "degraded" ? "65%" : "0%" }} /></div>
               <small>{healthDetail}</small>
             </div>
+            <AuthorCredit />
           </aside>
         </>
       ) : null}
